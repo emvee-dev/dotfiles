@@ -21,3 +21,4 @@ Run `todoPanel` inside tmux, or press `Ctrl-b P`, to open a `todo` window: the
 Taskwarrior list and projects on the left, the Timewarrior week chart and the
 task burndown on the right, and a shell below for `task` and `timew` commands.
 The views refresh every 5 seconds. Press `Ctrl-b P` again to go back.
+`task <id> start`, `stop` and `done` also start and stop the Timewarrior timer.
