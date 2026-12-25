@@ -44,6 +44,13 @@ while IFS= read -r -d '' source; do
     ln -sfn "$source" "$target"
 done < <(find "$DOTFILES_DIR/bin" -maxdepth 1 -type f -print0)
 
+# Make "task start" and "task stop" also start and stop Timewarrior.
+TIMEW_HOOK=/usr/share/timewarrior/ext/on-modify.timewarrior
+if [[ -f "$TIMEW_HOOK" ]]; then
+    mkdir -p "$HOME/.task/hooks"
+    ln -sfn "$TIMEW_HOOK" "$HOME/.task/hooks/on-modify.timewarrior"
+fi
+
 NVIM_DIR="$DOTFILES_DIR/nvim-conf"
 if [[ ! -d "$NVIM_DIR/lua" || ! -f "$NVIM_DIR/init.lua" ]]; then
     printf 'Neovim config submodule is missing: %s (run git submodule update --init --recursive).\n' \
