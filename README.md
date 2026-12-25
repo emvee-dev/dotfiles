@@ -16,3 +16,8 @@ exist here. Clipboard, browser and Windows program integration is left to WSL.
 
 Run `nvim-copilot [directory]` to open a tmux session with Neovim on the left
 and `gh copilot` on the right. The directory defaults to the current directory.
+
+Run `todoPanel` inside tmux, or press `Ctrl-b P`, to open a `todo` window: the
+Taskwarrior list and projects on the left, the Timewarrior week chart and the
+task burndown on the right, and a shell below for `task` and `timew` commands.
+The views refresh every 5 seconds. Press `Ctrl-b P` again to go back.

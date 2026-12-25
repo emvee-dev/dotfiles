@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Open (or leave) a tmux window with live Taskwarrior and Timewarrior views and
+# a shell for commands. Also bound to prefix + P in shell/tmux.conf.
+set -euo pipefail
+
+WINDOW_NAME="todo"
+REFRESH_SECONDS=5
+
+show_tasks() {
+    local width="$1"
+    # gc=off: a background refresh must not renumber the IDs you are typing.
+    local task=(task rc.gc=off "rc.verbose=label,blank" rc._forcecolor=on
+        "rc.defaultwidth=$width" rc.confirmation=off)
+
+    printf '\e[1mTASKS\e[0m\n'
+    "${task[@]}" next 2>/dev/null || printf 'No pending tasks. Add one: task add "Something"\n'
+    printf '\n\e[1mPROJECTS\e[0m\n'
+    "${task[@]}" summary 2>/dev/null || true
+}
+
+show_time() {
+    local width="$1" cell=15
+
+    # A full day is about 140 columns at 15 minutes per character.
+    if ((width < 145)); then cell=30; fi
+    if ((width < 90)); then cell=60; fi
+
+    printf '\e[1mNOW\e[0m\n'
+    timew 2>/dev/null || true
+    printf '\n\e[1mTHIS WEEK\e[0m\n'
+    timew week :color "rc.reports.week.cell=$cell" 2>/dev/null || printf 'Nothing tracked this week.\n'
+    printf '\n\e[1mBURNDOWN\e[0m\n'
+    task rc.gc=off rc.verbose=nothing rc._forcecolor=on "rc.defaultwidth=$width" \
+        rc.defaultheight=20 burndown.daily 2>/dev/null || printf 'No task history yet.\n'
+}
+
+# Redraw a view until its pane is closed. The output is collected first and drawn
+# in one go, cut to the pane height, so the pane does not flicker or scroll.
+watch_view() {
+    local view="$1" rows cols output
+
+    printf '\e[?25l\e[?7l'
+    while true; do
+        read -r rows cols < <(stty size)
+        output="$("$view" "$cols" | head -n "$((rows - 1))" || true)"
+        printf '\e[H\e[2J%s' "$output"
+        sleep "$REFRESH_SECONDS"
+    done
+}
+
+case "${1:-}" in
+    --tasks) watch_view show_tasks ;;
+    --time) watch_view show_time ;;
+esac
+
+if [[ $# -gt 1 || "${1:-}" == -* ]]; then
+    printf 'Usage: todoPanel [tmux-session]\n' >&2
+    exit 2
+fi
+
+for command_name in tmux task timew; do
+    if ! command -v "$command_name" >/dev/null 2>&1; then
+        printf 'Required command is not installed: %s\n' "$command_name" >&2
+        exit 1
+    fi
+done
+
+# Both tools ask to create their files on first use, which the views cannot answer.
+if [[ -z "${TASKRC:-}" && ! -e "$HOME/.taskrc" \
+    && ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/task/taskrc" ]]; then
+    printf 'data.location=~/.task\n' > "$HOME/.taskrc"
+fi
+timew :yes >/dev/null 2>&1 || true
+
+session="${1:-}"
+if [[ -z "$session" ]]; then
+    if [[ -z "${TMUX:-}" ]]; then
+        printf 'todoPanel must be run inside tmux.\n' >&2
+        exit 1
+    fi
+    session="$(tmux display-message -p '#{session_id}')"
+fi
+
+# Already on the panel: go back to the previous window.
+if [[ "$(tmux display-message -p -t "$session:" '#{window_name}')" == "$WINDOW_NAME" ]]; then
+    tmux last-window -t "$session:" 2>/dev/null || true
+    exit 0
+fi
+if tmux select-window -t "$session:=$WINDOW_NAME" 2>/dev/null; then
+    exit 0
+fi
+
+self="$(printf '%q' "$(realpath -- "${BASH_SOURCE[0]}")")"
+tasks_pane="$(tmux new-window -P -F '#{pane_id}' -t "$session:" -n "$WINDOW_NAME" \
+    -c "$HOME" "$self --tasks")"
+shell_pane="$(tmux split-window -v -l 25% -P -F '#{pane_id}' -t "$tasks_pane" -c "$HOME")"
+tmux split-window -h -l 50% -t "$tasks_pane" -c "$HOME" "$self --time"
+tmux select-pane -t "$shell_pane"
