@@ -22,3 +22,11 @@ Taskwarrior list and projects on the left, the Timewarrior week chart and the
 task burndown on the right, and a shell below for `task` and `timew` commands.
 The views refresh every 5 seconds. Press `Ctrl-b P` again to go back.
 `task <id> start`, `stop` and `done` also start and stop the Timewarrior timer.
+
+`tmux-session autosave` saves all tmux windows every 30 seconds to
+`~/.local/state/tmux-session`; the WSL repository runs it as the
+`tmux-autosave` user service. After a shutdown, run `tmux-session restore` to
+reopen the windows, pane layouts and folders. Claude Code conversations,
+Neovim, Vim, k9s, `less`, `man` and `todoPanel` start again; any other program
+comes back as a shell in the same folder. Scrollback and unsaved edits are not
+saved. `tmux-session list` shows the last 10 saves, one per tmux server.
