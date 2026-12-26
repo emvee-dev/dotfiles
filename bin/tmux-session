@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Save tmux windows and bring them back after a shutdown.
+
+tmux-session save       save the running tmux server once
+tmux-session autosave   save every 30 seconds (run by tmux-autosave.service)
+tmux-session list       show the saves
+tmux-session restore    reopen the windows of the last save made before this
+                        tmux server started (or: restore <file>)
+
+Each tmux server has its own save file, so a fresh tmux after a reboot never
+overwrites the save from before it.
+"""
+import glob
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+
+SAVE_DIR = os.path.expanduser("~/.local/state/tmux-session")
+CLAUDE = os.path.expanduser("~/.claude")
+INTERVAL = 30
+KEEP = 10
+# Programs started again on restore. Anything else comes back as a shell in the
+# same folder, so a restore never repeats a command with side effects.
+RERUN = {"nvim", "vim", "vi", "k9s", "less", "man"}
+SEP = "\x1f"
+
+
+def tmux(*args):
+    return subprocess.run(["tmux", *args], check=True, text=True,
+                          capture_output=True).stdout.rstrip("\n")
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def proc_stat(pid):
+    """Fields of /proc/<pid>/stat after the command name (state is [0])."""
+    with open(f"/proc/{pid}/stat") as f:
+        return f.read().rsplit(")", 1)[1].split()
+
+
+def claude_command(pid, start_time, argv):
+    """Command and folder that reopen the conversation in Claude process pid."""
+    # Until Claude has started (e.g. at the trust prompt) only its arguments
+    # name the conversation.
+    fallback = "claude"
+    for flag, value in zip(argv, argv[1:]):
+        if flag in ("--resume", "-r") and not value.startswith("-"):
+            fallback = f"claude --resume {shlex.quote(value)}"
+    record = read_json(f"{CLAUDE}/sessions/{pid}.json")
+    if str(record.get("procStart")) != start_time:  # left by an older process
+        return fallback, None
+    # A conversation moved to the background is shown by a second process.
+    job = record.get("parkedJobId")
+    if job:
+        jobs = [r for r in map(read_json, glob.glob(f"{CLAUDE}/sessions/*.json"))
+                if r.get("jobId") == job]
+        if jobs:
+            record = max(jobs, key=lambda r: r.get("startedAt", 0))
+    session = record.get("sessionId", "")
+    if session and glob.glob(f"{CLAUDE}/projects/*/{session}.jsonl"):
+        return f"claude --resume {shlex.quote(session)}", record.get("cwd")
+    return fallback, None
+
+
+def pane_program(pane_pid, start_command):
+    """Command to run again in the pane ('' for a shell) and its folder."""
+    if "todoPanel" in start_command:
+        try:  # tmux prints the command quoted
+            return " ".join(shlex.split(start_command)), None
+        except ValueError:
+            return "", None
+    try:
+        pid = proc_stat(pane_pid)[5]  # foreground process group
+        start_time = proc_stat(pid)[19]
+        with open(f"/proc/{pid}/cmdline") as f:
+            argv = f.read().rstrip("\0").split("\0")
+        with open(f"/proc/{pid}/comm") as f:
+            comm = f.read().strip()
+    except (OSError, IndexError):
+        return "", None
+    name = os.path.basename(argv[0])
+    if "claude" in (name, comm):
+        return claude_command(pid, start_time, argv)
+    if name in RERUN:
+        return shlex.join([name, *argv[1:]]), None
+    return "", None
+
+
+def server_id():
+    return tmux("display-message", "-p", "#{start_time}-#{pid}")
+
+
+def save():
+    server = server_id()
+    fields = ["session_name", "window_id", "window_index", "window_name",
+              "automatic-rename", "window_layout", "window_active", "pane_active",
+              "pane_pid", "pane_current_path", "pane_start_command"]
+    windows = {}
+    for line in tmux("list-panes", "-a", "-F",
+                     SEP.join(f"#{{{f}}}" for f in fields)).splitlines():
+        # tmux may print the separator escaped
+        p = dict(zip(fields, line.replace("\\037", SEP).split(SEP)))
+        window = windows.setdefault((p["session_name"], p["window_id"]), {
+            "session": p["session_name"], "index": int(p["window_index"]),
+            "name": p["window_name"], "auto_name": p["automatic-rename"] == "1",
+            "layout": p["window_layout"], "active": p["window_active"] == "1",
+            "panes": []})
+        command, cwd = pane_program(p["pane_pid"], p["pane_start_command"])
+        window["panes"].append({"cwd": cwd or p["pane_current_path"],
+                                "command": command, "active": p["pane_active"] == "1"})
+    if not windows:
+        return
+    os.makedirs(SAVE_DIR, mode=0o700, exist_ok=True)
+    path = f"{SAVE_DIR}/{server}.json"
+    with open(path + ".tmp", "w") as f:
+        json.dump({"windows": list(windows.values())}, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())  # the machine may lose power right after this
+    os.replace(path + ".tmp", path)
+    for old in saves()[KEEP:]:
+        os.remove(old)
+
+
+def saves():
+    return sorted(glob.glob(f"{SAVE_DIR}/*.json"), key=os.path.getmtime, reverse=True)
+
+
+def autosave():
+    last_error = None
+    while True:
+        try:
+            save()
+            last_error = None
+        except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as e:
+            error = (getattr(e, "stderr", None) or str(e)).strip()
+            if error != last_error:  # e.g. no tmux running; log it once
+                print(f"not saved: {error}", flush=True)
+                last_error = error
+        time.sleep(INTERVAL)
+
+
+def restore(path=None):
+    if path is None:
+        current = server_id()
+        older = [s for s in saves() if os.path.basename(s) != f"{current}.json"]
+        if not older:
+            sys.exit("No save from an earlier tmux server.")
+        path = older[0]
+    data = read_json(path)
+    if not data.get("windows"):
+        sys.exit(f"Nothing to restore in {path}")
+    for window in data["windows"]:
+        session, target, panes = window["session"], None, []
+        for pane in window["panes"]:
+            cwd = pane["cwd"] if os.path.isdir(pane["cwd"]) else os.path.expanduser("~")
+            fmt = ["-P", "-F", "#{pane_id}", "-c", cwd]
+            if target:
+                pane_id = tmux("split-window", "-d", "-t", panes[-1], *fmt)
+                tmux("select-layout", "-t", target, "tiled")  # keep room to split
+            elif subprocess.run(["tmux", "has-session", "-t", f"={session}"],
+                                capture_output=True).returncode == 0:
+                pane_id = target = tmux("new-window", "-d", "-t", f"={session}:", *fmt)
+            else:
+                pane_id = target = tmux("new-session", "-d", "-s", session, *fmt)
+            panes.append(pane_id)
+        if len(panes) > 1:
+            subprocess.run(["tmux", "select-layout", "-t", target, window["layout"]],
+                           capture_output=True)
+        if not window["auto_name"]:
+            tmux("rename-window", "-t", target, window["name"])
+        for pane_id, pane in zip(panes, window["panes"]):
+            # Typed into a shell, so quitting the program leaves the shell open.
+            if pane["command"]:
+                tmux("send-keys", "-t", pane_id, "-l", pane["command"])
+                tmux("send-keys", "-t", pane_id, "Enter")
+            if pane["active"]:
+                tmux("select-pane", "-t", pane_id)
+    print(f"Restored {len(data['windows'])} window(s) from {path}")
+
+
+def show():
+    for path in saves():
+        print(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(os.path.getmtime(path))), path)
+        for w in read_json(path).get("windows", []):
+            for p in w["panes"]:
+                print(f"    {w['session']}:{w['index']} {p['cwd']}  {p['command'] or 'shell'}")
+
+
+if __name__ == "__main__":
+    commands = {"save": save, "autosave": autosave, "list": show, "restore": restore}
+    args = sys.argv[1:]
+    if not args or args[0] not in commands or len(args) > (2 if args[0] == "restore" else 1):
+        sys.exit(__doc__)
+    try:
+        commands[args[0]](*args[1:])
+    except subprocess.CalledProcessError as e:
+        sys.exit(f"tmux: {e.stderr.strip()}")
