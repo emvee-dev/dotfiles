@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
-# Open (or leave) a tmux window with live Taskwarrior and Timewarrior views and
-# a shell for commands. Also bound to prefix + P in shell/tmux.conf.
+# Open (or leave) a tmux window with live Taskwarrior and Timewarrior views, a
+# shell for commands, and a health pane with walk reminders and a Pomodoro timer.
+# Also bound to prefix + P in shell/tmux.conf.
 set -euo pipefail
 
 WINDOW_NAME="todo"
 REFRESH_SECONDS=5
+WALK_SECONDS=$((30 * 60))
+WORK_SECONDS=$((25 * 60))
+BREAK_SECONDS=$((5 * 60))
+LONG_BREAK_SECONDS=$((15 * 60))
+WORKS_PER_LONG_BREAK=4
 
 show_tasks() {
     local width="$1"
@@ -48,9 +54,102 @@ watch_view() {
     done
 }
 
+# Show a message in every tmux client, whichever window it is on. The bell also
+# marks this window in the status line until it is visited.
+notify() {
+    local client
+
+    printf '\a'
+    while IFS= read -r client; do
+        tmux display-message -c "$client" -d 15000 "$1" 2>/dev/null || true
+    done < <(tmux list-clients -F '#{client_name}' 2>/dev/null)
+}
+
+# The timers live in this pane: they run while the window exists, also when
+# another window is shown, and end when it is closed.
+watch_health() {
+    local now last walk_start walked_out=0 phase=off phase_end=0 works=0
+    local key walk pomodoro left
+
+    printf -v now '%(%s)T' -1
+    last=$now
+    walk_start=$now
+    printf '\e[?25l\e[?7l'
+    while true; do
+        printf -v now '%(%s)T' -1
+        # The computer slept: that was a break, and the Pomodoro was on hold.
+        if ((now - last > 300)); then
+            walk_start=$now
+            walked_out=0
+            phase_end=$((phase_end + now - last))
+        fi
+        last=$now
+
+        if [[ "$phase" != off ]] && ((now >= phase_end)); then
+            if [[ "$phase" == work ]]; then
+                works=$((works + 1))
+                phase="break"
+                left=$BREAK_SECONDS
+                if ((works % WORKS_PER_LONG_BREAK == 0)); then left=$LONG_BREAK_SECONDS; fi
+                notify "Pomodoro $works done: walk around for $((left / 60)) minutes"
+            else
+                phase=work
+                left=$WORK_SECONDS
+                notify "Break is over: back to work"
+            fi
+            phase_end=$((now + left))
+        fi
+
+        # A Pomodoro break is a walk, so the walk timer starts again after it.
+        if [[ "$phase" == break ]]; then
+            walk_start=$now
+            walked_out=0
+        elif ((now - walk_start >= WALK_SECONDS)); then
+            walk_start=$now
+            walked_out=$now
+            notify "Time to stand up and walk around"
+        fi
+
+        left=$((walk_start + WALK_SECONDS - now))
+        printf -v walk 'next in %02d:%02d' $((left / 60)) $((left % 60))
+        # Keep the reminder on screen for 5 minutes, or until w is pressed.
+        if ((walked_out > 0 && now - walked_out < 300)); then
+            walk=$'\e[1;31mstand up and walk around!\e[0m'
+        fi
+        left=$((phase_end - now))
+        case "$phase" in
+            off) pomodoro=off ;;
+            work) printf -v pomodoro '\e[31mwork %d\e[0m  %02d:%02d' $((works + 1)) $((left / 60)) $((left % 60)) ;;
+            break) printf -v pomodoro '\e[32mbreak\e[0m  %02d:%02d' $((left / 60)) $((left % 60)) ;;
+        esac
+        printf '\e[H\e[2J\e[1mHEALTH\e[0m\nWalk      %s\nPomodoro  %s\n\n[w] I walked  [p] start/stop Pomodoro' \
+            "$walk" "$pomodoro"
+
+        key=""
+        read -rsn1 -t 1 key || true
+        case "$key" in
+            w)
+                printf -v walk_start '%(%s)T' -1
+                walked_out=0
+                ;;
+            p)
+                if [[ "$phase" == off ]]; then
+                    phase=work
+                    works=0
+                    printf -v now '%(%s)T' -1
+                    phase_end=$((now + WORK_SECONDS))
+                else
+                    phase=off
+                fi
+                ;;
+        esac
+    done
+}
+
 case "${1:-}" in
     --tasks) watch_view show_tasks ;;
     --time) watch_view show_time ;;
+    --health) watch_health ;;
 esac
 
 if [[ $# -gt 1 || "${1:-}" == -* ]]; then
@@ -95,4 +194,5 @@ tasks_pane="$(tmux new-window -P -F '#{pane_id}' -t "$session:" -n "$WINDOW_NAME
     -c "$HOME" "$self --tasks")"
 shell_pane="$(tmux split-window -v -l 25% -P -F '#{pane_id}' -t "$tasks_pane" -c "$HOME")"
 tmux split-window -h -l 50% -t "$tasks_pane" -c "$HOME" "$self --time"
+tmux split-window -h -l 42 -t "$shell_pane" -c "$HOME" "$self --health"
 tmux select-pane -t "$shell_pane"

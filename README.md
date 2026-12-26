@@ -22,3 +22,10 @@ Taskwarrior list and projects on the left, the Timewarrior week chart and the
 task burndown on the right, and a shell below for `task` and `timew` commands.
 The views refresh every 5 seconds. Press `Ctrl-b P` again to go back.
 `task <id> start`, `stop` and `done` also start and stop the Timewarrior timer.
+
+The health pane, next to the shell, reminds you to walk around every 30 minutes
+with a bell and a message in whichever tmux window you are on. Select the pane
+and press `p` to start or stop a Pomodoro timer (25 minutes of work, 5 of break,
+15 after every fourth), or `w` to restart the walk timer after a walk. A
+Pomodoro break counts as a walk. The timers run from the first time the panel is
+opened until the `todo` window is closed.
