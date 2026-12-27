@@ -2,10 +2,12 @@
 # shell/trivy
 # Runs Trivy via Docker, transparently forwarding all arguments.
 
-TRIVY_IMAGE="aquasec/trivy:latest"
+# Pinned by digest: the container can control Docker through the socket, which is
+# root access. Bump tag and digest together.
+TRIVY_IMAGE="aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb"
 TRIVY_CACHE_DIR="${HOME}/.cache/trivy"
 
-# Pull latest image before running
+# Pull the image in the background
 docker pull "$TRIVY_IMAGE" > /dev/null 2>&1 &
 PULL_PID=$!
 
