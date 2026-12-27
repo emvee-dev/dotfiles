@@ -1,7 +1,8 @@
 #!/bin/bash
 #Run anchore/grype
 
-IMAGE='anchore/grype:v0.115.0'
+# Pinned by digest, like trivy. Bump tag and digest together.
+IMAGE='anchore/grype:v0.115.0@sha256:decd87500a90c1e4faa1706f77b0b2cbc1d2f9364e976f1898ce9037de09cc3a'
 
 docker pull "$IMAGE" > /dev/null 2>&1 &
 PULL_PID=$!

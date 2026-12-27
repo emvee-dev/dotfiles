@@ -19,8 +19,12 @@ while IFS= read -r -d '' link; do
         rm -f -- "$link"
     fi
 done < <(find "$HOME" "$HOME/.local/bin" -maxdepth 1 -type l -print0)
-npm install --global --prefix "$HOME/.local/share/yaml-language-server" yaml-language-server@2.0.0
-ln -sfn "$HOME/.local/share/yaml-language-server/bin/yaml-language-server" \
+# Install exactly the locked dependency tree, without running package scripts.
+YAMLLS_DIR="$HOME/.local/share/yaml-language-server"
+mkdir -p "$YAMLLS_DIR"
+install -m 0644 "$DOTFILES_DIR"/config/yaml-language-server/package{,-lock}.json "$YAMLLS_DIR/"
+npm ci --prefix "$YAMLLS_DIR" --ignore-scripts --no-audit --no-fund
+ln -sfn "$YAMLLS_DIR/node_modules/.bin/yaml-language-server" \
     "$HOME/.local/bin/yaml-language-server"
 
 while IFS= read -r -d '' source; do
@@ -67,10 +71,7 @@ while IFS= read -r -d '' source; do
     ln -sfn "$source" "$target"
 done < <(find "$NVIM_DIR" -type f \( -path "$NVIM_DIR/init.lua" -o -path "$NVIM_DIR/lua/*" \) -print0)
 
-if [[ -f "$DOTFILES_DIR/config/minikube/driver" ]]; then
-    if ! command -v minikube >/dev/null 2>&1; then
-        printf 'minikube is configured in dotfiles but is not installed.\n' >&2
-        exit 1
-    fi
+# Machines that use the Docker engine on Windows have no minikube.
+if command -v minikube >/dev/null 2>&1; then
     minikube config set driver "$(<"$DOTFILES_DIR/config/minikube/driver")"
 fi
