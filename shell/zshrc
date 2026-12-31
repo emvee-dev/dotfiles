@@ -31,4 +31,9 @@ if (( ! $+commands[aws] )); then
 fi
 
 
+# Tools installed with "go install".
+if ! [[ ":$PATH:" == *":$HOME/go/bin:"* ]]; then
+    PATH="$PATH:$HOME/go/bin"
+fi
+
 export PATH
